@@ -387,11 +387,18 @@
   }
 
   function loadState() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return createEmptyState();
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch (error) {
+      appNotice = '当前浏览器禁止本地存储，学习记录可能无法保存。';
+      return createEmptyState();
+    }
+    if (!raw) return createEmptyState();
+    try {
       return normalizeState(JSON.parse(raw));
     } catch (error) {
+      appNotice = '本地学习数据无法读取，已显示初始工作台。如果有备份，请重新导入。';
       return createEmptyState();
     }
   }
@@ -654,6 +661,7 @@
     tab: 'today',
     setupStage: 'welcome',
     selectedDate: todayStr(),
+    day: todayStr(),
     mistakeQuery: '',
     mistakeFilter: 'all',
     mistakeSubject: 'all'
@@ -667,7 +675,9 @@
   let pendingImport = null;
   let lastFocused = null;
   let toastTimer = null;
+  let toastAction = null;
   let timerHandle = null;
+  let dayRolloverTimer = null;
   let wakeLock = null;
   let audioCtx = null;
   let appNotice = '';
@@ -676,12 +686,49 @@
   // =========================================================
   // Toast, overlays, sheets, confirmations
   // =========================================================
-  function showToast(message, duration = 2600) {
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastAction = null;
+    if (!toastEl) return;
+    toastEl.classList.remove('is-visible', 'is-action');
+    const button = toastEl.querySelector('.toast-action');
+    if (button) button.remove();
+  }
+
+  function showToast(message, duration = 2600, action = null) {
     if (!toastEl) return;
     clearTimeout(toastTimer);
-    toastEl.textContent = message;
+    toastAction = action || null;
+    toastEl.textContent = '';
+    if (toastAction) {
+      const text = document.createElement('span');
+      text.className = 'toast-text';
+      text.textContent = message;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'toast-action';
+      button.dataset.toastAction = '';
+      button.textContent = toastAction.label;
+      toastEl.append(text, button);
+      toastEl.classList.add('is-action');
+    } else {
+      toastEl.textContent = message;
+      toastEl.classList.remove('is-action');
+    }
     toastEl.classList.add('is-visible');
-    toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), duration);
+    toastTimer = setTimeout(hideToast, duration);
+  }
+
+  function runToastAction() {
+    if (!toastAction) return;
+    const action = toastAction;
+    hideToast();
+    if (typeof action.run === 'function') action.run();
+  }
+
+  function handleToastClick(event) {
+    const button = event.target instanceof Element ? event.target.closest('[data-toast-action]') : null;
+    if (button) runToastAction();
   }
 
   function isOverlayOpen() {
@@ -1065,7 +1112,49 @@
       </nav>`;
   }
 
+  function escapeSelectorValue(value) {
+    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(value);
+    return String(value).replace(/["\\]/g, '\\$&');
+  }
+
+  function selectorForElement(element) {
+    const parts = [];
+    if (element.id) parts.push(`#${escapeSelectorValue(element.id)}`);
+    ['data-action', 'data-id', 'data-tab', 'data-date', 'data-filter', 'data-subject', 'data-seconds'].forEach((attribute) => {
+      if (!element.hasAttribute(attribute)) return;
+      parts.push(`[${attribute}="${escapeSelectorValue(element.getAttribute(attribute) || '')}"]`);
+    });
+    return parts.join('');
+  }
+
+  function captureAppFocus() {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !app.contains(active)) return null;
+    const selector = selectorForElement(active);
+    if (!selector) return { selector: '', index: -1 };
+    const matches = Array.from(app.querySelectorAll(selector));
+    return { selector, index: Math.max(0, matches.indexOf(active)) };
+  }
+
+  function focusActiveTab() {
+    const target = app.querySelector(`.tabbar .tab[data-tab="${ui.tab}"]`);
+    if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+  }
+
+  function restoreAppFocus(snapshot) {
+    if (!snapshot) return;
+    let target = null;
+    if (snapshot.selector) target = app.querySelectorAll(snapshot.selector)[snapshot.index] || null;
+    if (target instanceof HTMLElement && target.disabled) target = null;
+    if (!(target instanceof HTMLElement)) {
+      if (state.onboarded) focusActiveTab();
+      return;
+    }
+    target.focus({ preventScroll: true });
+  }
+
   function renderApp() {
+    const focusSnapshot = captureAppFocus();
     if (!state.onboarded) {
       app.classList.add('is-onboarding');
       app.innerHTML = ui.setupStage === 'welcome' ? renderWelcome() : renderSetup();
@@ -1087,6 +1176,7 @@
       stopTimerLoop();
       document.title = '拾阶 · 考研工作台';
     }
+    restoreAppFocus(focusSnapshot);
   }
 
   // =========================================================
@@ -1449,7 +1539,7 @@
         <button type="button" class="pill-btn" data-action="new-task" data-date="${today}">${icon('plus')}加一项</button>
       </div>
       ${tasksHtml}
-      ${total > homeTasks.length ? `<div style="text-align:center;margin-top:10px"><button type="button" class="text-link" data-action="go" data-tab="plan">查看全部 ${total} 项 ${icon('arrow-right')}</button></div>` : ''}
+    ${total > homeTasks.length ? `<div style="text-align:center;margin-top:10px"><button type="button" class="text-link" data-action="view-today-plan">查看全部 ${total} 项 ${icon('arrow-right')}</button></div>` : ''}
       ${nextHtml}
 
       <section class="quote-card" aria-label="今日一句">
@@ -1875,7 +1965,7 @@
       <input type="file" id="import-file" accept="application/json,.json" hidden>
 
       <p class="account-note">${icon('lock')}<span>拾阶是本地优先工具，学习数据只保存在这台设备上。<br>更换设备或清理浏览器前，记得先导出备份。</span></p>
-      <p class="version-note">SHIJIE · v1.0</p>`;
+<p class="version-note">SHIJIE · v1.1</p>`;
   }
 
   // =========================================================
@@ -1991,18 +2081,31 @@
     if (!task) return;
     openConfirm({
       title: '删除这项任务？',
-      message: `「${escapeHtml(task.title)}」将从计划中移除，删除后无法恢复。`,
+      message: `「${escapeHtml(task.title)}」将从计划中移除，删除后 6 秒内仍可撤销。`,
       confirmLabel: '删除任务', confirmAction: 'delete-task', id,
       danger: true, iconName: 'trash'
     });
   }
 
   function deleteTask(id) {
+    const index = state.tasks.findIndex((task) => task.id === id);
+    if (index < 0) return;
+    const removed = state.tasks[index];
     state.tasks = state.tasks.filter((task) => task.id !== id);
     saveState();
     closeOverlay();
     renderApp();
-    showToast('任务已删除。');
+    showToast('任务已删除。', 6000, {
+      label: '撤销',
+      run: () => {
+        if (state.tasks.some((task) => task.id === removed.id)) return;
+        state.tasks.splice(Math.min(index, state.tasks.length), 0, removed);
+        saveState();
+        renderApp();
+        focusActiveTab();
+        showToast('任务已恢复。');
+      }
+    });
   }
 
   function moveOverdueTasks() {
@@ -2195,18 +2298,31 @@
     const shortQuestion = mistake.question.length > 26 ? `${mistake.question.slice(0, 26)}…` : mistake.question;
     openConfirm({
       title: '删除这道错题？',
-      message: `「${escapeHtml(shortQuestion)}」将从错题本中移除，复习进度也会一并清除。`,
+      message: `「${escapeHtml(shortQuestion)}」将从错题本中移除，复习进度也会一并清除；6 秒内仍可撤销。`,
       confirmLabel: '删除错题', confirmAction: 'delete-mistake', id,
       danger: true, iconName: 'trash'
     });
   }
 
   function deleteMistake(id) {
+    const index = state.mistakes.findIndex((mistake) => mistake.id === id);
+    if (index < 0) return;
+    const removed = state.mistakes[index];
     state.mistakes = state.mistakes.filter((mistake) => mistake.id !== id);
     saveState();
     closeOverlay();
     renderApp();
-    showToast('错题已删除。');
+    showToast('错题已删除。', 6000, {
+      label: '撤销',
+      run: () => {
+        if (state.mistakes.some((mistake) => mistake.id === removed.id)) return;
+        state.mistakes.splice(Math.min(index, state.mistakes.length), 0, removed);
+        saveState();
+        renderApp();
+        focusActiveTab();
+        showToast('错题已恢复。');
+      }
+    });
   }
 
   // =========================================================
@@ -2379,7 +2495,10 @@
   function isValidBackupData(data) {
     return Boolean(data && typeof data === 'object'
       && data.profile && typeof data.profile === 'object'
+      && typeof data.profile.name === 'string' && data.profile.name.trim()
       && Array.isArray(data.subjects) && data.subjects.length > 0
+      && data.subjects.some((subject) => subject && typeof subject === 'object'
+        && typeof subject.name === 'string' && subject.name.trim())
       && Array.isArray(data.tasks) && Array.isArray(data.sessions) && Array.isArray(data.mistakes));
   }
 
@@ -2424,6 +2543,7 @@
     closeOverlay();
     ui.tab = 'today';
     ui.selectedDate = todayStr();
+    ui.day = todayStr();
     ui.mistakeQuery = '';
     ui.mistakeFilter = 'all';
     ui.mistakeSubject = 'all';
@@ -2487,6 +2607,24 @@
     window.scrollTo(0, 0);
   }
 
+  function scheduleDayRollover() {
+    clearTimeout(dayRolloverTimer);
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 200);
+    dayRolloverTimer = setTimeout(checkDayRollover, Math.max(1000, next.getTime() - now.getTime()));
+  }
+
+  function checkDayRollover() {
+    const current = todayStr();
+    if (ui.day !== current) {
+      const previous = ui.day;
+      ui.day = current;
+      if (ui.selectedDate === previous) ui.selectedDate = current;
+      if (state.onboarded) renderApp();
+    }
+    scheduleDayRollover();
+  }
+
   function focusOnTask(id) {
     const task = state.tasks.find((item) => item.id === id);
     if (!task) return;
@@ -2518,6 +2656,10 @@
         break;
       case 'go':
         goTab(element.dataset.tab || 'today');
+        break;
+      case 'view-today-plan':
+        ui.selectedDate = todayStr();
+        goTab('plan');
         break;
       case 'start-setup':
         ui.setupStage = 'form';
@@ -2722,6 +2864,7 @@
     ui.tab = 'today';
     ui.setupStage = 'welcome';
     ui.selectedDate = todayStr();
+    ui.day = todayStr();
     ui.mistakeQuery = '';
     ui.mistakeFilter = 'all';
     ui.mistakeSubject = 'all';
@@ -2740,6 +2883,7 @@
     ui.tab = 'today';
     ui.setupStage = 'welcome';
     ui.selectedDate = todayStr();
+    ui.day = todayStr();
     ui.mistakeQuery = '';
     ui.mistakeFilter = 'all';
     ui.mistakeSubject = 'all';
@@ -2803,7 +2947,7 @@
         event.preventDefault();
         last.focus();
       }
-    } else if (active === last) {
+    } else if (active === last || !overlayRoot.contains(active)) {
       event.preventDefault();
       first.focus();
     }
@@ -2812,6 +2956,13 @@
   function handleDocumentKeydown(event) {
     if (event.isComposing) return;
     const target = event.target;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+      && event.key && event.key.toLowerCase() === 'z' && toastAction && !isOverlayOpen()
+      && !(target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable="true"]'))) {
+      event.preventDefault();
+      runToastAction();
+      return;
+    }
     if (event.key === 'Escape' && isOverlayOpen()) {
       event.preventDefault();
       closeOverlay();
@@ -2872,6 +3023,7 @@
     const requestedTab = params.get('tab');
     if (requestedTab && TAB_IDS.includes(requestedTab) && state.onboarded) ui.tab = requestedTab;
     ui.selectedDate = todayStr();
+    ui.day = todayStr();
     ui.mistakeSubject = 'all';
     const restoredNotice = reconcileTimerOnLoad();
     if (restoredNotice) appNotice = restoredNotice;
@@ -2886,9 +3038,11 @@
     document.addEventListener('keydown', handleDocumentKeydown);
     document.addEventListener('change', handleFileChange);
     app.addEventListener('input', handleInput);
+    if (toastEl) toastEl.addEventListener('click', handleToastClick);
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
+        checkDayRollover();
         if (state.timer.running) {
           updateTimerDisplay();
           requestWakeLock();
@@ -2896,6 +3050,7 @@
       }
     });
     window.addEventListener('focus', () => {
+      checkDayRollover();
       if (state.timer.running) updateTimerDisplay();
     });
 
@@ -2906,6 +3061,7 @@
     window.addEventListener('appinstalled', () => { deferredInstallPrompt = null; });
 
     setupServiceWorker();
+    scheduleDayRollover();
 
     if (state.timer.running) {
       updateTimerDisplay();

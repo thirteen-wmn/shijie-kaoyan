@@ -650,6 +650,15 @@ input, textarea, select { -webkit-tap-highlight-color: transparent; }
   transition: opacity .22s ease, transform .22s ease;
 }
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+.toast.is-action { pointer-events: auto; display: flex; align-items: center; gap: 12px; text-align: left; padding-right: 10px; }
+.toast-text { flex: 1 1 auto; min-width: 0; }
+.toast-action {
+  flex: none; min-height: 34px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid rgba(255, 248, 236, .35); background: rgba(255, 248, 236, .14);
+  color: #FFD9B8; font-size: 12.5px; line-height: 1.2; font-weight: 800; letter-spacing: .04em;
+}
+.toast-action:hover { background: rgba(255, 248, 236, .22); }
+.toast-action:focus-visible { outline-color: #FFF8EC; outline-offset: 2px; }
 .noscript { position: fixed; inset: 0; z-index: 999; display: grid; place-items: center; padding: 30px; background: var(--paper); color: var(--ink); line-height: 1.8; text-align: center; }
 
 /* ---------- Breakpoints / motion ---------- */

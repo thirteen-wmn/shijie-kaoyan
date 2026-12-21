@@ -1,5 +1,5 @@
 /* 拾阶 · 考研工作台 — offline app shell service worker */
-const CACHE_VERSION = 'shijie-v1.0.0';
+const CACHE_VERSION = 'shijie-v1.1.0';
 const CACHE_PREFIX = 'shijie-';
 const APP_SHELL = [
   './',
